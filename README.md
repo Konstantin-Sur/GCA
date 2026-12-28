@@ -127,6 +127,10 @@ happened*.
 The complete mixer — exactly what runs, no pseudocode:
 
 ```python
+import torch
+import torch.nn as nn
+
+
 def rms_norm(x):
     """Param-free RMSNorm (fp32 inside). Scale-free by construction."""
     dt = x.dtype
@@ -136,13 +140,38 @@ def rms_norm(x):
 
 
 class GatedCumulativeLayer(nn.Module):
-    def forward(self, x):                              # (B, T, D) — causal
-        v  = self.W_V(x).float()
-        g1 = torch.sigmoid(self.W_G.float())           # static per-channel gate
-        f1 = torch.cumsum(v * g1, dim=1)               # running field (fp32)
-        g2 = torch.sigmoid(self.W_G_M(rms_norm(f1)))   # gate from history
-        f2 = torch.cumsum(v * g2.float(), dim=1)       # gated main field
-        return self.out_norm(self.W_Q(x) * self.W_K(rms_norm(f2)))
+    """GatedCumulativeAttention, numerically stabilized for long contexts:
+      * the cumsum accumulator runs in fp32 (half-precision random-walk
+        error over hundreds of sequential adds is too large);
+      * RMSNorm BEFORE the second gate and the K-readout -- raw cumsum
+        magnitudes (~sqrt(T) x input) saturate the sigmoids and blow up
+        the output;
+      * causal by construction, O(T*D), no T x T matrix.
+    """
+
+    def __init__(self, d_model, gate_bias=True, value_bias=False, qk_bias=False,
+                 gate_init=0.0):
+        super().__init__()
+        self.d_model = d_model
+        self.W_V = nn.Linear(d_model, d_model, bias=value_bias)
+        # stage-1 gate: constant learnable per-channel vector, sigmoid -> (0,1)
+        self.W_G = nn.Parameter(torch.empty(d_model))
+        nn.init.uniform_(self.W_G, -1e-2 + gate_init, 1e-2 + gate_init)
+        # stage-2 gate: normalized running field -> per-channel gate
+        self.W_G_M = nn.Linear(d_model, d_model, bias=gate_bias)
+        # final per-channel Q/K projections
+        self.W_Q = nn.Linear(d_model, d_model, bias=qk_bias)
+        self.W_K = nn.Linear(d_model, d_model, bias=qk_bias)
+        self.out_norm = nn.LayerNorm(d_model)
+
+    def forward(self, x):                              # (B, T, D), causal
+        v = self.W_V(x).float()                        # fp32 accumulator path
+        g1 = torch.sigmoid(self.W_G.float())
+        h_global = torch.cumsum(v * g1, dim=1)         # causal stage 1
+        g2 = torch.sigmoid(self.W_G_M(rms_norm(h_global)))
+        h_main = torch.cumsum(v * g2.float(), dim=1)   # causal stage 2
+        x_new = self.W_Q(x) * self.W_K(rms_norm(h_main))
+        return self.out_norm(x_new)
 ```
 
 Five moves: **write** (gated values), **accumulate** (running field),
@@ -220,6 +249,10 @@ The evaluation suite under development covers:
 ---
 
 <div align="center">
+
+**GatedCumulativeAttention** — gate it, accumulate it, query it.
+
+</div>
 
 **GatedCumulativeAttention** — gate it, accumulate it, query it.
 
