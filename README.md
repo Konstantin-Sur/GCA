@@ -24,7 +24,7 @@
 
 ---
 
-## Why not attention?
+## Why not common attention?
 
 Softmax attention is the quadratic bottleneck of a transformer. For a sequence
 of `T` tokens in `D` dimensions it materializes a `T × T` score matrix —
@@ -123,8 +123,6 @@ happened*.
 ---
 
 ## The code
-
-The complete mixer — exactly what runs, no pseudocode:
 
 ```python
 import torch
